@@ -7,15 +7,8 @@ using NAudio.CoreAudioApi;
 using NAudio.Wave;
 using System.Windows.Forms;
 
-const int TargetSampleRate = 48_000;
-const int TargetChannels = 2;
 const int DefaultUdpPort = 5005;
 const string DefaultDestinationIp = "192.168.4.1";
-const int SequenceHeaderSize = sizeof(uint);
-const int FramesPerPacket = 240; // 5 ms at 48 kHz
-const int BytesPerFrame = TargetChannels * sizeof(short);
-const int PayloadSize = FramesPerPacket * BytesPerFrame;
-const int CaptureBufferMilliseconds = 20;
 
 ApplicationConfiguration.Initialize();
 
@@ -38,6 +31,13 @@ Application.Run(new SpeakerForm(destinationIp!, udpPort));
 
 sealed class SpeakerForm : Form
 {
+    private const int TargetSampleRate = 48_000;
+    private const int TargetChannels = 2;
+    private const int SequenceHeaderSize = sizeof(uint);
+    private const int FramesPerPacket = 240; // 5 ms at 48 kHz
+    private const int BytesPerFrame = TargetChannels * sizeof(short);
+    private const int PayloadSize = FramesPerPacket * BytesPerFrame;
+    private const int CaptureBufferMilliseconds = 20;
     private readonly IPEndPoint _destination;
     private readonly WasapiCapture _capture;
     private readonly UdpClient _udpClient = new();
