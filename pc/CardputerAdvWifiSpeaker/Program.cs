@@ -86,7 +86,7 @@ sealed class SpeakerForm : Form
         Interval = 500
     };
 
-    private volatile float _volume = 1.0f;
+    private float _volume = 1.0f;
     private byte[] _pending = Array.Empty<byte>();
     private uint _sequence;
     private long _inputBytes;
@@ -170,7 +170,7 @@ sealed class SpeakerForm : Form
 
         _volumeSlider.ValueChanged += (_, _) =>
         {
-            _volume = _volumeSlider.Value / 100.0f;
+            Volatile.Write(ref _volume, _volumeSlider.Value / 100.0f);
             _volumeLabel.Text = $"Volume: {_volumeSlider.Value}%";
         };
 
