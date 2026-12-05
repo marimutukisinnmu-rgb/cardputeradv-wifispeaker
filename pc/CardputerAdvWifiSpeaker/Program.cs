@@ -6,23 +6,50 @@ using NAudio.Wave;
 const int targetSampleRate = 48_000;
 const int targetChannels = 2;
 const int targetBitsPerSample = 16;
-const int udpPort = 5005;
+const int defaultUdpPort = 5005;
+const string defaultDestinationIp = "192.168.4.1";
 const int sequenceHeaderSize = sizeof(uint);
 const int framesPerPacket = 240; // 5 ms at 48 kHz
 const int bytesPerFrame = targetChannels * sizeof(short);
 const int payloadSize = framesPerPacket * bytesPerFrame;
 
+if (args.Length > 2)
+{
+    Console.Error.WriteLine("Usage: CardputerAdvWifiSpeaker [destination-ip] [udp-port]");
+    return 2;
+}
+
+var destinationIpText = args.Length >= 1 ? args[0] : defaultDestinationIp;
+var udpPort = defaultUdpPort;
+
+if (!IPAddress.TryParse(destinationIpText, out var destinationIp))
+{
+    Console.Error.WriteLine($"Invalid destination IP address: {destinationIpText}");
+    return 2;
+}
+
+if (args.Length == 2
+    && (!int.TryParse(args[1], out udpPort) || udpPort is < 1 or > 65535))
+{
+    Console.Error.WriteLine($"Invalid UDP port: {args[1]}");
+    return 2;
+}
+
+var destination = new IPEndPoint(destinationIp, udpPort);
+
 Console.WriteLine("====================================");
 Console.WriteLine(" CardputerAdv Wi-Fi Speaker");
-Console.WriteLine(" UDP Sender Test");
+Console.WriteLine(" UDP Sender");
 Console.WriteLine("====================================");
+Console.WriteLine();
+Console.WriteLine("[Network]");
+Console.WriteLine("1. Connect this PC to the CardputerSpeaker Wi-Fi network.");
+Console.WriteLine($"2. Send audio to {destination}.");
 Console.WriteLine();
 
 using var capture = new WasapiLoopbackCapture();
 using var stopped = new ManualResetEventSlim(false);
 using var udpClient = new UdpClient();
-
-var destination = new IPEndPoint(IPAddress.Loopback, udpPort);
 var inputFormat = capture.WaveFormat;
 
 var expectedInputFormat = inputFormat.SampleRate == targetSampleRate
@@ -50,7 +77,6 @@ Console.WriteLine("[UDP]");
 Console.WriteLine($"Destination : {destination}");
 Console.WriteLine($"Payload     : {payloadSize} bytes (5 ms of PCM16 audio)");
 Console.WriteLine("Packet      : 4-byte little-endian sequence + PCM16 payload");
-Console.WriteLine("Start the Python receiver before continuing.");
 Console.WriteLine();
 
 long inputBytes = 0;
@@ -159,7 +185,7 @@ try
     capture.StartRecording();
 
     Console.WriteLine("[Sending]");
-    Console.WriteLine("Play audio on this PC to send it to the Python receiver.");
+    Console.WriteLine("Play audio on this PC to send it to the Cardputer-Adv.");
     Console.WriteLine("Press ENTER to stop sending.");
     Console.WriteLine();
 
