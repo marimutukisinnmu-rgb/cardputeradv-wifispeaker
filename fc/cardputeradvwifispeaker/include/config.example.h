@@ -1,9 +1,13 @@
 #pragma once
 
-// Copy this file to config.h and enter the Wi-Fi network details.
-// Use a 2.4 GHz Wi-Fi network supported by ESP32-S3.
-#define WIFI_SSID "YOUR_WIFI_SSID"
-#define WIFI_PASSWORD "YOUR_WIFI_PASSWORD"
+// Cardputer-Adv creates this Wi-Fi access point.
+// Connect the Windows PC to this network before starting the sender.
+#define WIFI_AP_SSID "CardputerSpeaker"
+#define WIFI_AP_PASSWORD "change-this-password"
+
+// ESP32 SoftAP settings.
+#define WIFI_AP_CHANNEL 6
+#define WIFI_AP_MAX_CONNECTIONS 1
 
 // UDP port must match the PC sender.
 #define AUDIO_UDP_PORT 5005
