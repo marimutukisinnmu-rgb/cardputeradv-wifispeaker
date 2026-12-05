@@ -87,7 +87,7 @@ try
 
             var pcm16 = new byte[eventArgs.BytesRecorded / sizeof(float) * sizeof(short)];
 
-            for (var inputOffset = 0, outputOffset = 0;
+            for (int inputOffset = 0, outputOffset = 0;
                  inputOffset < eventArgs.BytesRecorded;
                  inputOffset += sizeof(float), outputOffset += sizeof(short))
             {
