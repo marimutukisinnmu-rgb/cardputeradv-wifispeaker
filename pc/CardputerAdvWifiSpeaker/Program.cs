@@ -1,19 +1,30 @@
+using System.Buffers.Binary;
+using System.Net;
+using System.Net.Sockets;
 using NAudio.Wave;
 
 const int targetSampleRate = 48_000;
 const int targetChannels = 2;
 const int targetBitsPerSample = 16;
+const int udpPort = 5005;
+const int sequenceHeaderSize = sizeof(uint);
+const int framesPerPacket = 240; // 5 ms at 48 kHz
+const int bytesPerFrame = targetChannels * sizeof(short);
+const int payloadSize = framesPerPacket * bytesPerFrame;
 
 Console.WriteLine("====================================");
 Console.WriteLine(" CardputerAdv Wi-Fi Speaker");
-Console.WriteLine(" PCM16 Conversion Test");
+Console.WriteLine(" UDP Sender Test");
 Console.WriteLine("====================================");
 Console.WriteLine();
 
 using var capture = new WasapiLoopbackCapture();
 using var stopped = new ManualResetEventSlim(false);
+using var udpClient = new UdpClient();
 
+var destination = new IPEndPoint(IPAddress.Loopback, udpPort);
 var inputFormat = capture.WaveFormat;
+
 var expectedInputFormat = inputFormat.SampleRate == targetSampleRate
     && inputFormat.Channels == targetChannels
     && inputFormat.BitsPerSample == 32
@@ -30,32 +41,23 @@ if (!expectedInputFormat)
 {
     Console.Error.WriteLine("[ERROR]");
     Console.Error.WriteLine(
-        $"This test currently expects {targetSampleRate} Hz, {targetChannels}-channel IEEE Float32 input.");
-    Console.Error.WriteLine("No recording was started. A format converter will be added if needed.");
+        $"This test expects {targetSampleRate} Hz, {targetChannels}-channel IEEE Float32 input.");
+    Console.Error.WriteLine("No UDP packets were sent.");
     return 1;
 }
 
-var outputFormat = new WaveFormat(
-    targetSampleRate,
-    targetBitsPerSample,
-    targetChannels);
-
-var outputPath = Path.Combine(
-    Environment.CurrentDirectory,
-    "recording_pcm16.wav");
-
-Console.WriteLine("[Output Audio Format]");
-Console.WriteLine($"Sample Rate : {outputFormat.SampleRate} Hz");
-Console.WriteLine($"Channels    : {outputFormat.Channels}");
-Console.WriteLine($"Bits        : {outputFormat.BitsPerSample}");
-Console.WriteLine("Encoding    : PCM");
-Console.WriteLine();
-Console.WriteLine($"Output      : {outputPath}");
+Console.WriteLine("[UDP]");
+Console.WriteLine($"Destination : {destination}");
+Console.WriteLine($"Payload     : {payloadSize} bytes (5 ms of PCM16 audio)");
+Console.WriteLine("Packet      : 4-byte little-endian sequence + PCM16 payload");
+Console.WriteLine("Start the Python receiver before continuing.");
 Console.WriteLine();
 
 long inputBytes = 0;
-long outputBytes = 0;
-long callbackCount = 0;
+long audioBytesSent = 0;
+long packetsSent = 0;
+uint sequence = 0;
+byte[] pending = Array.Empty<byte>();
 var lastReport = DateTime.UtcNow;
 
 capture.RecordingStopped += (_, eventArgs) =>
@@ -70,69 +72,104 @@ capture.RecordingStopped += (_, eventArgs) =>
 
 try
 {
-    using (var writer = new WaveFileWriter(outputPath, outputFormat))
+    capture.DataAvailable += (_, eventArgs) =>
     {
-        capture.DataAvailable += (_, eventArgs) =>
+        if (eventArgs.BytesRecorded == 0)
         {
-            if (eventArgs.BytesRecorded == 0)
-            {
-                return;
-            }
-
-            if (eventArgs.BytesRecorded % sizeof(float) != 0)
-            {
-                Console.Error.WriteLine("Received an incomplete Float32 sample.");
-                return;
-            }
-
-            var pcm16 = new byte[eventArgs.BytesRecorded / sizeof(float) * sizeof(short)];
-
-            for (int inputOffset = 0, outputOffset = 0;
-                 inputOffset < eventArgs.BytesRecorded;
-                 inputOffset += sizeof(float), outputOffset += sizeof(short))
-            {
-                var sample = BitConverter.ToSingle(eventArgs.Buffer, inputOffset);
-                sample = Math.Clamp(sample, -1.0f, 1.0f);
-
-                var pcmSample = sample < 0
-                    ? (short)Math.Round(sample * 32768.0f)
-                    : (short)Math.Round(sample * 32767.0f);
-
-                var sampleBits = unchecked((ushort)pcmSample);
-                pcm16[outputOffset] = (byte)(sampleBits & 0xFF);
-                pcm16[outputOffset + 1] = (byte)(sampleBits >> 8);
-            }
-
-            writer.Write(pcm16, 0, pcm16.Length);
-
-            inputBytes += eventArgs.BytesRecorded;
-            outputBytes += pcm16.Length;
-            callbackCount++;
-
-            var now = DateTime.UtcNow;
-            if ((now - lastReport).TotalSeconds >= 1)
-            {
-                Console.WriteLine(
-                    $"Input: {inputBytes:N0} bytes | PCM16: {outputBytes:N0} bytes | Callbacks: {callbackCount:N0}");
-                lastReport = now;
-            }
-        };
-
-        capture.StartRecording();
-
-        Console.WriteLine("[Recording]");
-        Console.WriteLine("Play audio on this PC to record it as PCM16.");
-        Console.WriteLine("Press ENTER to stop recording.");
-        Console.WriteLine();
-
-        Console.ReadLine();
-
-        capture.StopRecording();
-
-        if (!stopped.Wait(TimeSpan.FromSeconds(5)))
-        {
-            throw new TimeoutException("Timed out while waiting for recording to stop.");
+            return;
         }
+
+        if (eventArgs.BytesRecorded % sizeof(float) != 0)
+        {
+            Console.Error.WriteLine("Received an incomplete Float32 sample.");
+            return;
+        }
+
+        var pcm16 = new byte[eventArgs.BytesRecorded / sizeof(float) * sizeof(short)];
+
+        for (int inputOffset = 0, outputOffset = 0;
+             inputOffset < eventArgs.BytesRecorded;
+             inputOffset += sizeof(float), outputOffset += sizeof(short))
+        {
+            var sample = BitConverter.ToSingle(eventArgs.Buffer, inputOffset);
+            sample = Math.Clamp(sample, -1.0f, 1.0f);
+
+            var pcmSample = sample < 0
+                ? (short)Math.Round(sample * 32768.0f)
+                : (short)Math.Round(sample * 32767.0f);
+
+            var sampleBits = unchecked((ushort)pcmSample);
+            pcm16[outputOffset] = (byte)(sampleBits & 0xFF);
+            pcm16[outputOffset + 1] = (byte)(sampleBits >> 8);
+        }
+
+        inputBytes += eventArgs.BytesRecorded;
+
+        var combined = new byte[pending.Length + pcm16.Length];
+        Buffer.BlockCopy(pending, 0, combined, 0, pending.Length);
+        Buffer.BlockCopy(pcm16, 0, combined, pending.Length, pcm16.Length);
+
+        var offset = 0;
+        while (combined.Length - offset >= payloadSize)
+        {
+            var packet = new byte[sequenceHeaderSize + payloadSize];
+            BinaryPrimitives.WriteUInt32LittleEndian(
+                packet.AsSpan(0, sequenceHeaderSize),
+                sequence);
+
+            Buffer.BlockCopy(
+                combined,
+                offset,
+                packet,
+                sequenceHeaderSize,
+                payloadSize);
+
+            try
+            {
+                udpClient.Send(packet, packet.Length, destination);
+            }
+            catch (Exception exception)
+            {
+                Console.Error.WriteLine($"UDP send error: {exception.Message}");
+                return;
+            }
+
+            sequence++;
+            packetsSent++;
+            audioBytesSent += payloadSize;
+            offset += payloadSize;
+        }
+
+        var remaining = combined.Length - offset;
+        pending = new byte[remaining];
+        if (remaining > 0)
+        {
+            Buffer.BlockCopy(combined, offset, pending, 0, remaining);
+        }
+
+        var now = DateTime.UtcNow;
+        if ((now - lastReport).TotalSeconds >= 1)
+        {
+            Console.WriteLine(
+                $"UDP packets: {packetsSent:N0} | Audio sent: {audioBytesSent:N0} bytes");
+            lastReport = now;
+        }
+    };
+
+    capture.StartRecording();
+
+    Console.WriteLine("[Sending]");
+    Console.WriteLine("Play audio on this PC to send it to the Python receiver.");
+    Console.WriteLine("Press ENTER to stop sending.");
+    Console.WriteLine();
+
+    Console.ReadLine();
+
+    capture.StopRecording();
+
+    if (!stopped.Wait(TimeSpan.FromSeconds(5)))
+    {
+        throw new TimeoutException("Timed out while waiting for recording to stop.");
     }
 }
 catch (Exception exception)
@@ -145,8 +182,9 @@ catch (Exception exception)
 
 Console.WriteLine();
 Console.WriteLine("[Finished]");
-Console.WriteLine($"Input recorded : {inputBytes:N0} bytes");
-Console.WriteLine($"PCM16 written  : {outputBytes:N0} bytes");
-Console.WriteLine($"Saved WAV      : {outputPath}");
+Console.WriteLine($"Input captured : {inputBytes:N0} bytes");
+Console.WriteLine($"Audio sent     : {audioBytesSent:N0} bytes");
+Console.WriteLine($"Packets sent   : {packetsSent:N0}");
+Console.WriteLine($"Unsent tail    : {pending.Length} bytes (less than one packet)");
 
 return 0;
