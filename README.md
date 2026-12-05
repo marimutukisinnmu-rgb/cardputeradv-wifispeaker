@@ -10,6 +10,18 @@ M5Cardputer-Adv を Wi-Fi 経由で PC の音声を再生するスピーカー�
 - `fc/cardputeradvwifispeaker/` — Cardputer-Adv 側のファームウェア
 - `docs/` — 設計資料・通信仕様
 
+## ネットワーク構成
+
+Cardputer-Adv 自身が Wi-Fi アクセスポイント（AP）になります。PC はその Wi-Fi に直接接続し、音声を UDP で送信します。家庭用ルーターやインターネット接続は不要です。
+
+初期設定：
+
+- SSID: `CardputerSpeaker`
+- AP IP: `192.168.4.1`
+- UDP port: `5005`
+
+SSID・パスワードは `fc/cardputeradvwifispeaker/include/config.h` で設定します。
+
 ## 目標
 
 - PC のシステム音声をリアルタイムに取得する
