@@ -7,7 +7,7 @@ M5Cardputer-Adv を Wi-Fi 経由で PC の音声を再生するスピーカー�
 ## 構成
 
 - `pc/` — PC 側の音声取得・送信ソフトウェア
-- `fc/cardputeradv-wifispeaker/` — Cardputer-Adv 側のファームウェア
+- `fc/cardputeradvwifispeaker/` — Cardputer-Adv 側のファームウェア
 - `docs/` — 設計資料・通信仕様
 
 ## 目標
