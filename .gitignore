@@ -27,3 +27,6 @@ venv/
 *.elf
 *.bin
 *.map
+
+# Local firmware credentials
+fc/cardputeradvwifispeaker/include/config.h
