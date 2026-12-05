@@ -273,7 +273,7 @@ sealed class SpeakerForm : Form
 
         if (e.Exception is not null && !IsDisposed && IsHandleCreated)
         {
-            BeginInvoke(() => _statusLabel.Text = $"Capture error: {e.Exception.Message}");
+            BeginInvoke(new Action(() => _statusLabel.Text = $"Capture error: {e.Exception.Message}"));
         }
     }
 
@@ -332,7 +332,7 @@ sealed class SpeakerForm : Form
             {
                 if (!IsDisposed && IsHandleCreated)
                 {
-                    BeginInvoke(() => _statusLabel.Text = $"UDP send error: {exception.Message}");
+                    BeginInvoke(new Action(() => _statusLabel.Text = $"UDP send error: {exception.Message}"));
                 }
                 return;
             }
