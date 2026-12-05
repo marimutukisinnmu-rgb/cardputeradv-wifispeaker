@@ -1,8 +1,23 @@
 # Cardputer-Adv Wi-Fi Speaker Firmware
 
-Arduino firmware for receiving the project's initial UDP PCM audio test stream and playing it through the Cardputer-Adv speaker / 3.5 mm output.
+Arduino firmware for making the Cardputer-Adv a Wi-Fi access point (AP), receiving the project's initial UDP PCM audio test stream, and playing it through the Cardputer-Adv speaker / 3.5 mm output.
 
 > Initial hardware-integration build. It has not yet been compiled or verified on a physical Cardputer-Adv. Treat the first device test as a bring-up test, not a finished low-latency player.
+
+## Network topology
+
+The Cardputer-Adv creates its own Wi-Fi network. The Windows PC connects directly to it; a home router or internet connection is not required.
+
+| Setting | Value |
+|---|---|
+| Wi-Fi mode | Access Point (AP) |
+| Default SSID | `CardputerSpeaker` |
+| Default AP IP | `192.168.4.1` |
+| UDP port | `5005` |
+| AP channel | `6` |
+| Maximum clients | `1` |
+
+Change the AP SSID and password in `include/config.h`. Use a password of at least 8 characters. The example password is only a placeholder; replace it before use.
 
 ## Current wire format
 
@@ -27,11 +42,10 @@ This is a temporary test format. It is **not** the final protocol in `docs/proto
 - M5Cardputer library >= 1.1.0
 - M5Unified >= 0.2.8
 - M5GFX >= 0.2.10
-- 2.4 GHz Wi-Fi network
 
 The project uses the official M5Cardputer library. The official Speaker API is used for PCM playback; ES8311/I2S pins are managed by the library rather than configured directly here.
 
-## Configure Wi-Fi
+## Configure the AP
 
 Copy:
 
@@ -45,9 +59,7 @@ to:
 include/config.h
 ```
 
-Then set `WIFI_SSID` and `WIFI_PASSWORD`. Keep `config.h` private; do not commit real network credentials.
-
-The default UDP port is `5005`, matching the PC test sender.
+Then edit `WIFI_AP_SSID` and `WIFI_AP_PASSWORD`. The password must be at least 8 characters. Keep `config.h` private; do not commit credentials.
 
 ## Build and upload with PlatformIO
 
@@ -56,7 +68,7 @@ Open this directory as the PlatformIO project:
 ```powershell
 cd fc/cardputeradvwifispeaker
 Copy-Item .\include\config.example.h .\include\config.h
-# Edit include\config.h with your Wi-Fi credentials.
+# Edit include\config.h and change the AP password.
 pio run
 pio run --target upload
 pio device monitor
@@ -67,19 +79,16 @@ If PlatformIO is not available as a command, run the same targets from the Platf
 ## Device test
 
 1. Flash the firmware and open the serial monitor at 115200 baud.
-2. Confirm that the display shows the Cardputer-Adv's Wi-Fi IP address.
-3. Configure the PC sender to send UDP to that IP address on port 5005.
-4. Start PC audio transmission.
+2. Confirm that the display shows the AP SSID and IP address `192.168.4.1`.
+3. Connect the Windows PC to the Cardputer-Adv Wi-Fi network using the configured password.
+4. Run the PC sender with `192.168.4.1` as its destination (or omit the address to use the default).
 5. Confirm that RX packet and queued-block counters increase and audio is audible.
-
-The current PC sender still targets `127.0.0.1` for the earlier same-PC loopback test. It must be changed to the Cardputer-Adv IP before this end-to-end test.
 
 ## Current limitations
 
 - No jitter buffer or packet-loss concealment (PLC).
 - A sequence discontinuity discards the incomplete 20 ms assembly block.
 - Queue overflow drops the incoming audio block.
-- Wi-Fi reconnect is not automatic; restart the device after a disconnect.
 - The firmware currently expects exactly 964-byte UDP datagrams.
 - No real-device build or playback test has been completed yet.
 
