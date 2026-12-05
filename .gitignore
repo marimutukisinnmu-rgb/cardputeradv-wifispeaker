@@ -3,6 +3,11 @@ build/
 dist/
 out/
 .pio/
+bin/
+obj/
+
+# Audio test recordings
+*.wav
 
 # IDE / editor
 .vscode/
