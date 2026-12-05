@@ -1,16 +1,28 @@
-# PC Sender
+# PC Sender and UDP Test
 
-PC 側の音声取得・UDP 送信ソフトウェアを配置します。
+PC 側の音声取得・UDP 送信テストと、Python による UDP 受信テストを配置します。
 
-## 現在の実装
+## 構成
 
-- `CardputerAdvWifiSpeaker/` — .NET 8 + NAudio による WASAPI ループバック取得テスト
+- `CardputerAdvWifiSpeaker/` — .NET 8 + NAudio による WASAPI 音声取得、PCM16 変換、UDP 送信テスト
+- `udp_receiver.py` — Python 標準ライブラリによる UDP 受信・WAV 保存テスト
 
-## 予定する処理
+## UDP ループバックテスト
 
-1. PC のシステム音声を取得する
-2. 送信用 PCM 形式へ変換する
-3. 通信パケットにまとめる
-4. Cardputer-Adv に UDP で送信する
+ターミナル 1:
 
-UDP のヘッダーと音声形式は `../docs/protocol.md` で検討中です。仕様が確定するまでは送信処理を実装しません。
+```powershell
+cd pc
+python udp_receiver.py
+```
+
+ターミナル 2:
+
+```powershell
+cd pc/CardputerAdvWifiSpeaker
+dotnet run
+```
+
+PC の音声を再生すると、C# から Python へ UDP で送信します。C# 側は Enter キーで停止し、Python 側は Ctrl+C で停止して `udp_received.wav` を保存します。
+
+このテストは同一 PC 内の `127.0.0.1:5005` を使います。テスト用パケット形式は正式な Cardputer-Adv 通信仕様ではありません。
