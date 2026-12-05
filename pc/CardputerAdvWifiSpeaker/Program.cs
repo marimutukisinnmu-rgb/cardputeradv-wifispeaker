@@ -27,21 +27,6 @@ long totalBytes = 0;
 long callbackCount = 0;
 var lastReport = DateTime.UtcNow;
 
-capture.DataAvailable += (_, eventArgs) =>
-{
-    writer.Write(eventArgs.Buffer, 0, eventArgs.BytesRecorded);
-    totalBytes += eventArgs.BytesRecorded;
-    callbackCount++;
-
-    var now = DateTime.UtcNow;
-    if ((now - lastReport).TotalSeconds >= 1)
-    {
-        Console.WriteLine(
-            $"Recorded: {totalBytes:N0} bytes | Callbacks: {callbackCount:N0}");
-        lastReport = now;
-    }
-};
-
 capture.RecordingStopped += (_, eventArgs) =>
 {
     if (eventArgs.Exception is not null)
