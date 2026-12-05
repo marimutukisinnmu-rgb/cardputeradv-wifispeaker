@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Net;
 using System.Net.Sockets;
+using NAudio.CoreAudioApi;
 using NAudio.Wave;
 
 const int targetSampleRate = 48_000;
@@ -12,6 +13,7 @@ const int sequenceHeaderSize = sizeof(uint);
 const int framesPerPacket = 240; // 5 ms at 48 kHz
 const int bytesPerFrame = targetChannels * sizeof(short);
 const int payloadSize = framesPerPacket * bytesPerFrame;
+const int captureBufferMilliseconds = 20;
 
 if (args.Length > 2)
 {
@@ -47,7 +49,10 @@ Console.WriteLine("1. Connect this PC to the CardputerSpeaker Wi-Fi network.");
 Console.WriteLine($"2. Send audio to {destination}.");
 Console.WriteLine();
 
-using var capture = new WasapiLoopbackCapture();
+var loopbackDevice = WasapiLoopbackCapture.GetDefaultLoopbackCaptureDevice();
+using var capture = new LowLatencyLoopbackCapture(
+    loopbackDevice,
+    captureBufferMilliseconds);
 using var stopped = new ManualResetEventSlim(false);
 using var udpClient = new UdpClient();
 var inputFormat = capture.WaveFormat;
@@ -57,6 +62,7 @@ var expectedInputFormat = inputFormat.SampleRate == targetSampleRate
     && inputFormat.BitsPerSample == 32
     && inputFormat.Encoding == WaveFormatEncoding.IeeeFloat;
 
+Console.WriteLine($"Capture Buffer: {captureBufferMilliseconds} ms (requested)");
 Console.WriteLine("[Input Audio Format]");
 Console.WriteLine($"Sample Rate : {inputFormat.SampleRate} Hz");
 Console.WriteLine($"Channels    : {inputFormat.Channels}");
@@ -214,3 +220,21 @@ Console.WriteLine($"Packets sent   : {packetsSent:N0}");
 Console.WriteLine($"Unsent tail    : {pending.Length} bytes (less than one packet)");
 
 return 0;
+
+
+// NAudio's standard WasapiLoopbackCapture constructor uses the default
+// 100 ms WASAPI buffer. That batches audio into large bursts and adds latency.
+// Use the protected 3-argument WasapiCapture constructor to request 20 ms,
+// while retaining the loopback stream flag.
+sealed class LowLatencyLoopbackCapture : WasapiCapture
+{
+    public LowLatencyLoopbackCapture(MMDevice device, int bufferMilliseconds)
+        : base(device, true, bufferMilliseconds)
+    {
+    }
+
+    protected override AudioClientStreamFlags GetAudioClientStreamFlags()
+    {
+        return AudioClientStreamFlags.Loopback | base.GetAudioClientStreamFlags();
+    }
+}
