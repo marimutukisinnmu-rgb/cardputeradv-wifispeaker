@@ -1,231 +1,357 @@
 using System.Buffers.Binary;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using System.Threading;
 using NAudio.CoreAudioApi;
 using NAudio.Wave;
+using System.Windows.Forms;
 
-const int targetSampleRate = 48_000;
-const int targetChannels = 2;
-const int targetBitsPerSample = 16;
-const int defaultUdpPort = 5005;
-const string defaultDestinationIp = "192.168.4.1";
-const int sequenceHeaderSize = sizeof(uint);
-const int framesPerPacket = 240; // 5 ms at 48 kHz
-const int bytesPerFrame = targetChannels * sizeof(short);
-const int payloadSize = framesPerPacket * bytesPerFrame;
-const int captureBufferMilliseconds = 20;
+const int TargetSampleRate = 48_000;
+const int TargetChannels = 2;
+const int DefaultUdpPort = 5005;
+const string DefaultDestinationIp = "192.168.4.1";
+const int SequenceHeaderSize = sizeof(uint);
+const int FramesPerPacket = 240; // 5 ms at 48 kHz
+const int BytesPerFrame = TargetChannels * sizeof(short);
+const int PayloadSize = FramesPerPacket * BytesPerFrame;
+const int CaptureBufferMilliseconds = 20;
 
-if (args.Length > 2)
+ApplicationConfiguration.Initialize();
+
+string destinationIpText = args.Length >= 1 ? args[0] : DefaultDestinationIp;
+int udpPort = DefaultUdpPort;
+
+if (args.Length > 2
+    || !IPAddress.TryParse(destinationIpText, out var destinationIp)
+    || (args.Length == 2 && (!int.TryParse(args[1], out udpPort) || udpPort is < 1 or > 65535)))
 {
-    Console.Error.WriteLine("Usage: CardputerAdvWifiSpeaker [destination-ip] [udp-port]");
-    return 2;
+    MessageBox.Show(
+        "Usage: CardputerAdvWifiSpeaker [destination-ip] [udp-port]",
+        "Invalid arguments",
+        MessageBoxButtons.OK,
+        MessageBoxIcon.Error);
+    return;
 }
 
-var destinationIpText = args.Length >= 1 ? args[0] : defaultDestinationIp;
-var udpPort = defaultUdpPort;
+Application.Run(new SpeakerForm(destinationIp!, udpPort));
 
-if (!IPAddress.TryParse(destinationIpText, out var destinationIp))
+sealed class SpeakerForm : Form
 {
-    Console.Error.WriteLine($"Invalid destination IP address: {destinationIpText}");
-    return 2;
-}
-
-if (args.Length == 2
-    && (!int.TryParse(args[1], out udpPort) || udpPort is < 1 or > 65535))
-{
-    Console.Error.WriteLine($"Invalid UDP port: {args[1]}");
-    return 2;
-}
-
-var destination = new IPEndPoint(destinationIp, udpPort);
-
-Console.WriteLine("====================================");
-Console.WriteLine(" CardputerAdv Wi-Fi Speaker");
-Console.WriteLine(" UDP Sender");
-Console.WriteLine("====================================");
-Console.WriteLine();
-Console.WriteLine("[Network]");
-Console.WriteLine("1. Connect this PC to the CardputerSpeaker Wi-Fi network.");
-Console.WriteLine($"2. Send audio to {destination}.");
-Console.WriteLine();
-
-var loopbackDevice = WasapiLoopbackCapture.GetDefaultLoopbackCaptureDevice();
-using var capture = new LowLatencyLoopbackCapture(
-    loopbackDevice,
-    captureBufferMilliseconds);
-using var stopped = new ManualResetEventSlim(false);
-using var udpClient = new UdpClient();
-var inputFormat = capture.WaveFormat;
-
-var expectedInputFormat = inputFormat.SampleRate == targetSampleRate
-    && inputFormat.Channels == targetChannels
-    && inputFormat.BitsPerSample == 32
-    && inputFormat.Encoding == WaveFormatEncoding.IeeeFloat;
-
-Console.WriteLine($"Capture Buffer: {captureBufferMilliseconds} ms (requested)");
-Console.WriteLine("[Input Audio Format]");
-Console.WriteLine($"Sample Rate : {inputFormat.SampleRate} Hz");
-Console.WriteLine($"Channels    : {inputFormat.Channels}");
-Console.WriteLine($"Bits        : {inputFormat.BitsPerSample}");
-Console.WriteLine($"Encoding    : {inputFormat.Encoding}");
-Console.WriteLine();
-
-if (!expectedInputFormat)
-{
-    Console.Error.WriteLine("[ERROR]");
-    Console.Error.WriteLine(
-        $"This test expects {targetSampleRate} Hz, {targetChannels}-channel IEEE Float32 input.");
-    Console.Error.WriteLine("No UDP packets were sent.");
-    return 1;
-}
-
-Console.WriteLine("[UDP]");
-Console.WriteLine($"Destination : {destination}");
-Console.WriteLine($"Payload     : {payloadSize} bytes (5 ms of PCM16 audio)");
-Console.WriteLine("Packet      : 4-byte little-endian sequence + PCM16 payload");
-Console.WriteLine();
-
-long inputBytes = 0;
-long audioBytesSent = 0;
-long packetsSent = 0;
-uint sequence = 0;
-byte[] pending = Array.Empty<byte>();
-var lastReport = DateTime.UtcNow;
-
-capture.RecordingStopped += (_, eventArgs) =>
-{
-    if (eventArgs.Exception is not null)
+    private readonly IPEndPoint _destination;
+    private readonly WasapiCapture _capture;
+    private readonly UdpClient _udpClient = new();
+    private readonly ManualResetEventSlim _stopped = new(false);
+    private readonly TrackBar _volumeSlider = new()
     {
-        Console.Error.WriteLine($"Recording error: {eventArgs.Exception}");
+        Minimum = 0,
+        Maximum = 100,
+        Value = 100,
+        TickFrequency = 10,
+        SmallChange = 1,
+        LargeChange = 5,
+        Dock = DockStyle.Fill
+    };
+    private readonly Label _volumeLabel = new()
+    {
+        Text = "Volume: 100%",
+        AutoSize = true,
+        Anchor = AnchorStyles.Left
+    };
+    private readonly Label _statusLabel = new()
+    {
+        Text = "Ready",
+        AutoSize = true,
+        Anchor = AnchorStyles.Left
+    };
+    private readonly Label _statsLabel = new()
+    {
+        Text = "Packets: 0 | Audio sent: 0 bytes",
+        AutoSize = true,
+        Anchor = AnchorStyles.Left
+    };
+    private readonly Button _startButton = new()
+    {
+        Text = "Start sending",
+        AutoSize = true
+    };
+    private readonly Button _stopButton = new()
+    {
+        Text = "Stop",
+        AutoSize = true,
+        Enabled = false
+    };
+    private readonly System.Windows.Forms.Timer _statsTimer = new()
+    {
+        Interval = 500
+    };
+
+    private volatile float _volume = 1.0f;
+    private byte[] _pending = Array.Empty<byte>();
+    private uint _sequence;
+    private long _inputBytes;
+    private long _audioBytesSent;
+    private long _packetsSent;
+    private bool _recording;
+    private bool _closing;
+
+    public SpeakerForm(IPAddress destinationIp, int udpPort)
+    {
+        _destination = new IPEndPoint(destinationIp, udpPort);
+
+        Text = "CardputerAdv Wi-Fi Speaker";
+        StartPosition = FormStartPosition.CenterScreen;
+        MinimumSize = new Size(520, 280);
+        Size = new Size(620, 330);
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        MaximizeBox = false;
+
+        var loopbackDevice = WasapiLoopbackCapture.GetDefaultLoopbackCaptureDevice();
+        _capture = new LowLatencyLoopbackCapture(loopbackDevice, CaptureBufferMilliseconds);
+
+        var format = _capture.WaveFormat;
+        var expectedFormat = format.SampleRate == TargetSampleRate
+            && format.Channels == TargetChannels
+            && format.BitsPerSample == 32
+            && format.Encoding == WaveFormatEncoding.IeeeFloat;
+
+        var destinationLabel = new Label
+        {
+            Text = $"Destination: {_destination}",
+            AutoSize = true,
+            Anchor = AnchorStyles.Left
+        };
+        var formatLabel = new Label
+        {
+            Text = $"Input: {format.SampleRate} Hz / {format.Channels} ch / {format.BitsPerSample}-bit {format.Encoding}",
+            AutoSize = true,
+            Anchor = AnchorStyles.Left
+        };
+
+        var layout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            Padding = new Padding(16),
+            ColumnCount = 2,
+            RowCount = 6
+        };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+        layout.Controls.Add(destinationLabel, 0, 0);
+        layout.SetColumnSpan(destinationLabel, 2);
+        layout.Controls.Add(formatLabel, 0, 1);
+        layout.SetColumnSpan(formatLabel, 2);
+        layout.Controls.Add(_volumeSlider, 0, 2);
+        layout.Controls.Add(_volumeLabel, 1, 2);
+        layout.Controls.Add(_statusLabel, 0, 3);
+        layout.SetColumnSpan(_statusLabel, 2);
+        layout.Controls.Add(_statsLabel, 0, 4);
+        layout.SetColumnSpan(_statsLabel, 2);
+
+        var buttons = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            Dock = DockStyle.Fill,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false
+        };
+        buttons.Controls.Add(_startButton);
+        buttons.Controls.Add(_stopButton);
+        layout.Controls.Add(buttons, 0, 5);
+        layout.SetColumnSpan(buttons, 2);
+        Controls.Add(layout);
+
+        _volumeSlider.ValueChanged += (_, _) =>
+        {
+            _volume = _volumeSlider.Value / 100.0f;
+            _volumeLabel.Text = $"Volume: {_volumeSlider.Value}%";
+        };
+
+        _startButton.Click += (_, _) => StartSending();
+        _stopButton.Click += (_, _) => StopSending();
+
+        _capture.DataAvailable += OnDataAvailable;
+        _capture.RecordingStopped += OnRecordingStopped;
+
+        _statsTimer.Tick += (_, _) =>
+        {
+            _statsLabel.Text =
+                $"Packets: {Interlocked.Read(ref _packetsSent):N0} | Audio sent: {Interlocked.Read(ref _audioBytesSent):N0} bytes";
+        };
+        _statsTimer.Start();
+
+        if (!expectedFormat)
+        {
+            _statusLabel.Text = "Unsupported input format. Expected 48 kHz, stereo, IEEE Float32.";
+            _startButton.Enabled = false;
+        }
+        else
+        {
+            _statusLabel.Text = $"Ready — WASAPI buffer requested: {CaptureBufferMilliseconds} ms";
+        }
+
+        FormClosing += (_, _) =>
+        {
+            _closing = true;
+            _statsTimer.Stop();
+            if (_recording)
+            {
+                StopSending();
+            }
+            _capture.Dispose();
+            _udpClient.Dispose();
+            _stopped.Dispose();
+        };
     }
 
-    stopped.Set();
-};
-
-try
-{
-    capture.DataAvailable += (_, eventArgs) =>
+    private void StartSending()
     {
-        if (eventArgs.BytesRecorded == 0)
+        if (_recording || _closing)
         {
             return;
         }
 
-        if (eventArgs.BytesRecorded % sizeof(float) != 0)
+        _pending = Array.Empty<byte>();
+        _sequence = 0;
+        Interlocked.Exchange(ref _inputBytes, 0);
+        Interlocked.Exchange(ref _audioBytesSent, 0);
+        Interlocked.Exchange(ref _packetsSent, 0);
+        _stopped.Reset();
+
+        try
         {
-            Console.Error.WriteLine("Received an incomplete Float32 sample.");
+            _capture.StartRecording();
+            _recording = true;
+            _startButton.Enabled = false;
+            _stopButton.Enabled = true;
+            _statusLabel.Text = $"Sending to {_destination} — play audio on Windows";
+        }
+        catch (Exception exception)
+        {
+            _statusLabel.Text = $"Start failed: {exception.Message}";
+        }
+    }
+
+    private void StopSending()
+    {
+        if (!_recording)
+        {
             return;
         }
 
-        var pcm16 = new byte[eventArgs.BytesRecorded / sizeof(float) * sizeof(short)];
+        try
+        {
+            _capture.StopRecording();
+            _stopped.Wait(TimeSpan.FromSeconds(3));
+        }
+        catch (Exception exception)
+        {
+            _statusLabel.Text = $"Stop failed: {exception.Message}";
+        }
+        finally
+        {
+            _recording = false;
+            _startButton.Enabled = true;
+            _stopButton.Enabled = false;
+            if (!_closing)
+            {
+                _statusLabel.Text = "Stopped";
+            }
+        }
+    }
+
+    private void OnRecordingStopped(object? sender, StoppedEventArgs e)
+    {
+        _stopped.Set();
+
+        if (e.Exception is not null && !IsDisposed && IsHandleCreated)
+        {
+            BeginInvoke(() => _statusLabel.Text = $"Capture error: {e.Exception.Message}");
+        }
+    }
+
+    private void OnDataAvailable(object? sender, WaveInEventArgs e)
+    {
+        if (e.BytesRecorded == 0)
+        {
+            return;
+        }
+
+        if (e.BytesRecorded % sizeof(float) != 0)
+        {
+            return;
+        }
+
+        var gain = Volatile.Read(ref _volume);
+        var pcm16 = new byte[e.BytesRecorded / sizeof(float) * sizeof(short)];
 
         for (int inputOffset = 0, outputOffset = 0;
-             inputOffset < eventArgs.BytesRecorded;
+             inputOffset < e.BytesRecorded;
              inputOffset += sizeof(float), outputOffset += sizeof(short))
         {
-            var sample = BitConverter.ToSingle(eventArgs.Buffer, inputOffset);
-            sample = Math.Clamp(sample, -1.0f, 1.0f);
+            var sample = BitConverter.ToSingle(e.Buffer, inputOffset);
+            sample = Math.Clamp(sample * gain, -1.0f, 1.0f);
 
             var pcmSample = sample < 0
                 ? (short)Math.Round(sample * 32768.0f)
                 : (short)Math.Round(sample * 32767.0f);
 
-            var sampleBits = unchecked((ushort)pcmSample);
-            pcm16[outputOffset] = (byte)(sampleBits & 0xFF);
-            pcm16[outputOffset + 1] = (byte)(sampleBits >> 8);
+            BinaryPrimitives.WriteInt16LittleEndian(
+                pcm16.AsSpan(outputOffset, sizeof(short)),
+                pcmSample);
         }
 
-        inputBytes += eventArgs.BytesRecorded;
+        Interlocked.Add(ref _inputBytes, e.BytesRecorded);
 
-        var combined = new byte[pending.Length + pcm16.Length];
-        Buffer.BlockCopy(pending, 0, combined, 0, pending.Length);
-        Buffer.BlockCopy(pcm16, 0, combined, pending.Length, pcm16.Length);
+        var combined = new byte[_pending.Length + pcm16.Length];
+        Buffer.BlockCopy(_pending, 0, combined, 0, _pending.Length);
+        Buffer.BlockCopy(pcm16, 0, combined, _pending.Length, pcm16.Length);
 
         var offset = 0;
-        while (combined.Length - offset >= payloadSize)
+        while (combined.Length - offset >= PayloadSize)
         {
-            var packet = new byte[sequenceHeaderSize + payloadSize];
+            var packet = new byte[SequenceHeaderSize + PayloadSize];
             BinaryPrimitives.WriteUInt32LittleEndian(
-                packet.AsSpan(0, sequenceHeaderSize),
-                sequence);
+                packet.AsSpan(0, SequenceHeaderSize),
+                _sequence);
 
-            Buffer.BlockCopy(
-                combined,
-                offset,
-                packet,
-                sequenceHeaderSize,
-                payloadSize);
+            Buffer.BlockCopy(combined, offset, packet, SequenceHeaderSize, PayloadSize);
 
             try
             {
-                udpClient.Send(packet, packet.Length, destination);
+                _udpClient.Send(packet, packet.Length, _destination);
             }
             catch (Exception exception)
             {
-                Console.Error.WriteLine($"UDP send error: {exception.Message}");
+                if (!IsDisposed && IsHandleCreated)
+                {
+                    BeginInvoke(() => _statusLabel.Text = $"UDP send error: {exception.Message}");
+                }
                 return;
             }
 
-            sequence++;
-            packetsSent++;
-            audioBytesSent += payloadSize;
-            offset += payloadSize;
+            _sequence++;
+            Interlocked.Increment(ref _packetsSent);
+            Interlocked.Add(ref _audioBytesSent, PayloadSize);
+            offset += PayloadSize;
         }
 
         var remaining = combined.Length - offset;
-        pending = new byte[remaining];
+        _pending = new byte[remaining];
         if (remaining > 0)
         {
-            Buffer.BlockCopy(combined, offset, pending, 0, remaining);
+            Buffer.BlockCopy(combined, offset, _pending, 0, remaining);
         }
-
-        var now = DateTime.UtcNow;
-        if ((now - lastReport).TotalSeconds >= 1)
-        {
-            Console.WriteLine(
-                $"UDP packets: {packetsSent:N0} | Audio sent: {audioBytesSent:N0} bytes");
-            lastReport = now;
-        }
-    };
-
-    capture.StartRecording();
-
-    Console.WriteLine("[Sending]");
-    Console.WriteLine("Play audio on this PC to send it to the Cardputer-Adv.");
-    Console.WriteLine("Press ENTER to stop sending.");
-    Console.WriteLine();
-
-    Console.ReadLine();
-
-    capture.StopRecording();
-
-    if (!stopped.Wait(TimeSpan.FromSeconds(5)))
-    {
-        throw new TimeoutException("Timed out while waiting for recording to stop.");
     }
 }
-catch (Exception exception)
-{
-    Console.Error.WriteLine();
-    Console.Error.WriteLine("[ERROR]");
-    Console.Error.WriteLine(exception);
-    return 1;
-}
 
-Console.WriteLine();
-Console.WriteLine("[Finished]");
-Console.WriteLine($"Input captured : {inputBytes:N0} bytes");
-Console.WriteLine($"Audio sent     : {audioBytesSent:N0} bytes");
-Console.WriteLine($"Packets sent   : {packetsSent:N0}");
-Console.WriteLine($"Unsent tail    : {pending.Length} bytes (less than one packet)");
-
-return 0;
-
-
-// NAudio's standard WasapiLoopbackCapture constructor uses the default
-// 100 ms WASAPI buffer. That batches audio into large bursts and adds latency.
-// Use the protected 3-argument WasapiCapture constructor to request 20 ms,
-// while retaining the loopback stream flag.
 sealed class LowLatencyLoopbackCapture : WasapiCapture
 {
     public LowLatencyLoopbackCapture(MMDevice device, int bufferMilliseconds)
