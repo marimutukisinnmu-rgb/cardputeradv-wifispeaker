@@ -62,10 +62,10 @@ void drawStatus(const char* status) {
   display.setCursor(4, 4);
   display.println("CardputerAdv Wi-Fi Speaker");
   display.println();
-  display.printf("Wi-Fi: %s\n", WiFi.isConnected() ? "connected" : "offline");
-  display.printf("IP: %s\n", WiFi.isConnected()
-      ? WiFi.localIP().toString().c_str()
-      : "--");
+  display.println("Wi-Fi: ACCESS POINT");
+  display.printf("SSID: %s\n", WIFI_AP_SSID);
+  display.printf("IP: %s\n", WiFi.softAPIP().toString().c_str());
+  display.printf("Clients: %u\n", WiFi.softAPgetStationNum());
   display.printf("UDP: %u\n", AUDIO_UDP_PORT);
   display.printf("Audio: %lu Hz / PCM16 / Stereo\n",
                  static_cast<unsigned long>(kSampleRate));
@@ -106,25 +106,40 @@ void playbackTask(void* parameter) {
       continue;
     }
 
-    // Keep this task from submitting another chunk until this one finishes.
+    // Do not reuse the task's audio buffer until playback has finished.
     while (M5Cardputer.Speaker.isPlaying()) {
       vTaskDelay(pdMS_TO_TICKS(1));
     }
   }
 }
 
-void connectWiFi() {
-  WiFi.mode(WIFI_STA);
+bool startAccessPoint() {
+  WiFi.mode(WIFI_AP);
   WiFi.setSleep(false);
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
 
-  drawStatus("Connecting Wi-Fi");
+  const IPAddress apIp(192, 168, 4, 1);
+  const IPAddress gateway(192, 168, 4, 1);
+  const IPAddress subnet(255, 255, 255, 0);
 
-  const uint32_t startedAt = millis();
-  while (WiFi.status() != WL_CONNECTED &&
-         millis() - startedAt < 30000) {
-    delay(250);
+  if (!WiFi.softAPConfig(apIp, gateway, subnet)) {
+    Serial.println("AP network configuration failed");
+    return false;
   }
+
+  if (!WiFi.softAP(
+          WIFI_AP_SSID,
+          WIFI_AP_PASSWORD,
+          WIFI_AP_CHANNEL,
+          false,
+          WIFI_AP_MAX_CONNECTIONS)) {
+    Serial.println("Wi-Fi AP startup failed");
+    return false;
+  }
+
+  Serial.printf("Wi-Fi AP started: %s\n", WIFI_AP_SSID);
+  Serial.printf("AP IP: %s\n", WiFi.softAPIP().toString().c_str());
+  Serial.printf("UDP port: %u\n", AUDIO_UDP_PORT);
+  return true;
 }
 
 bool startUdp() {
@@ -134,7 +149,7 @@ bool startUdp() {
   }
 
   Serial.printf("UDP listening on %s:%u\n",
-                WiFi.localIP().toString().c_str(),
+                WiFi.softAPIP().toString().c_str(),
                 AUDIO_UDP_PORT);
   return true;
 }
@@ -162,8 +177,7 @@ void receiveAudioPackets() {
   const uint32_t sequence = readU32LittleEndian(packetBuffer);
 
   if (hasExpectedSequence && sequence != expectedSequence) {
-    // The initial protocol has no PLC yet. Drop the incomplete 20 ms block
-    // and resume assembly at the next packet received.
+    // No PLC in this initial test format: discard the incomplete 20 ms block.
     assemblyOffset = 0;
     ++sequenceDiscontinuities;
   }
@@ -206,8 +220,8 @@ void setup() {
 
   Serial.println();
   Serial.println("Cardputer-Adv Wi-Fi Speaker");
-  Serial.println("Audio format: 48 kHz, stereo, signed PCM16");
-  Serial.printf("UDP port: %u\n", AUDIO_UDP_PORT);
+  Serial.println("Mode: Wi-Fi Access Point");
+  Serial.println("Audio: 48 kHz, stereo, signed PCM16");
 
   audioQueue = xQueueCreate(kAudioQueueLength, sizeof(AudioChunk));
   if (audioQueue == nullptr) {
@@ -234,43 +248,38 @@ void setup() {
     }
   }
 
-  connectWiFi();
-
-  if (WiFi.status() != WL_CONNECTED) {
-    Serial.println("Wi-Fi connection timed out. Restart to retry.");
-    drawStatus("Wi-Fi connection failed");
-    return;
+  if (!startAccessPoint()) {
+    drawStatus("AP startup failed");
+    while (true) {
+      delay(1000);
+    }
   }
-
-  Serial.printf("Wi-Fi connected. Device IP: %s\n",
-                WiFi.localIP().toString().c_str());
 
   if (!startUdp()) {
     drawStatus("UDP bind failed");
-    return;
+    while (true) {
+      delay(1000);
+    }
   }
 
-  drawStatus("Waiting for audio");
+  drawStatus("Waiting for PC");
 }
 
 void loop() {
   M5Cardputer.update();
-
-  if (WiFi.status() != WL_CONNECTED) {
-    drawStatus("Wi-Fi disconnected");
-    delay(250);
-    return;
-  }
-
   receiveAudioPackets();
 
   static uint32_t lastDisplayUpdate = 0;
   if (millis() - lastDisplayUpdate >= 1000) {
-    drawStatus("Receiving / playing");
+    drawStatus(WiFi.softAPgetStationNum() > 0
+        ? "Waiting for audio / playing"
+        : "Waiting for PC Wi-Fi");
+
     lastDisplayUpdate = millis();
 
     Serial.printf(
-        "RX=%lu rejected=%lu seq_gaps=%lu queued=%lu queue_drops=%lu play_errors=%lu\n",
+        "clients=%u RX=%lu rejected=%lu seq_gaps=%lu queued=%lu queue_drops=%lu play_errors=%lu\n",
+        WiFi.softAPgetStationNum(),
         static_cast<unsigned long>(receivedPackets),
         static_cast<unsigned long>(rejectedPackets),
         static_cast<unsigned long>(sequenceDiscontinuities),
