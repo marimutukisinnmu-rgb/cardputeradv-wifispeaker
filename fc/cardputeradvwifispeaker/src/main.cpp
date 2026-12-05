@@ -235,7 +235,7 @@ void setup() {
   const BaseType_t taskCreated = xTaskCreate(
       playbackTask,
       "audioPlayback",
-      4096,
+      8192,
       nullptr,
       3,
       nullptr);
