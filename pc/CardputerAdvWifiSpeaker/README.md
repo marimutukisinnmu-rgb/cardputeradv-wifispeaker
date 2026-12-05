@@ -8,8 +8,8 @@ PC 側の音声取得・変換・UDP 送信アプリケーションです。
 - NAudio 2.2.1
 - WASAPI ループバックによる既定再生デバイスの音声キャプチャ
 - IEEE Float32 音声を Signed PCM 16-bit に変換
-- PCM16 音声を UDP で送信するループバックテスト
-- 送信先は `127.0.0.1:5005`（同じ PC 上の Python 受信プログラム）
+- PCM16 音声を UDP で送信
+- 送信先の既定値は `192.168.4.1:5005`（Cardputer-Adv の AP）
 - 5 ms ごとの音声ペイロード（960 bytes）
 - テスト用ヘッダーは 4-byte little-endian sequence number
 
@@ -21,18 +21,13 @@ PC 側の音声取得・変換・UDP 送信アプリケーションです。
 
 - Windows
 - .NET 8 SDK
-- Python 3.10 以降（受信テスト用、標準ライブラリのみ）
+- Cardputer-Adv の AP に接続できる Wi-Fi
 
-## UDP ループバックテスト
+## Cardputer-Adv へ送信
 
-最初にリポジトリの `pc` ディレクトリで Python 受信側を起動します。
-
-```powershell
-cd pc
-python udp_receiver.py
-```
-
-受信側が `127.0.0.1:5005` で待ち受けたら、別のターミナルで C# 送信側を起動します。
+1. Cardputer-Adv に AP モードのファームウェアを書き込む。
+2. Cardputer-Adv が表示する SSID に PC を接続する（初期値は `CardputerSpeaker`）。
+3. このディレクトリでアプリを起動する。
 
 ```powershell
 cd pc/CardputerAdvWifiSpeaker
@@ -41,9 +36,13 @@ dotnet build
 dotnet run
 ```
 
-PC で音声を再生すると、C# アプリが PCM16 音声を UDP 送信します。Enter キーで送信を停止します。その後、Python 側で Ctrl+C を押すと `pc/udp_received.wav` が保存されます。
+既定の送信先は `192.168.4.1:5005` です。IP アドレスやポートを変更する場合は引数で指定できます。
 
-VLC などで `udp_received.wav` を再生し、元の音声と比較してください。受信側の sequence warning はパケット欠損や順序の異常を示します。
+```powershell
+dotnet run -- 192.168.4.1 5005
+```
+
+PC で音声を再生すると、C# アプリが PCM16 音声を Cardputer-Adv に UDP 送信します。Enter キーで送信を停止します。
 
 ## パケット形式（テスト専用）
 
@@ -54,6 +53,6 @@ VLC などで `udp_received.wav` を再生し、元の音声と比較してく�
 
 ## 注意
 
-- 送信先は現在 `127.0.0.1` 固定です。PC 内の送受信確認用です。
+- PC を Cardputer-Adv の AP に接続してから送信してください。
 - このテストは UDP の欠損時再送や PLC を実装していません。
-- 正式な Cardputer-Adv 向けヘッダー・送信先 IP・ポートは未確定です。
+- 正式な Cardputer-Adv 向けヘッダー・ジッターバッファ等は未確定です。
